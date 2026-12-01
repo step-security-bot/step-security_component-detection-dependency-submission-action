@@ -1,0 +1,36 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+
+  - package-ecosystem: npm
+    directory: /dist
+    schedule:
+      interval: daily
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: daily
+
+  - package-ecosystem: gomod
+    directory: /test/go
+    schedule:
+      interval: daily
+
+  - package-ecosystem: npm
+    directory: /test/nested
+    schedule:
+      interval: daily
+
+  - package-ecosystem: npm
+    directory: /test
+    schedule:
+      interval: daily
+
+  - package-ecosystem: bundler
+    directory: /test/ruby
+    schedule:
+      interval: daily
