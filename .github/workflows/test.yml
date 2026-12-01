@@ -1,0 +1,23 @@
+name: "Test"
+permissions:
+  contents: read
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  # test action works running from the graph
+  test:
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} 
+    steps:
+    - uses: actions/checkout@v7
+    - name: Unit test
+      run: |
+        npm ci
+        npm run test
+        
