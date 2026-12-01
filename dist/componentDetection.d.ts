@@ -5,14 +5,16 @@ export default class ComponentDetection {
     static scanAndGetManifests(path: string): Promise<Manifest[] | undefined>;
     static downloadLatestRelease(): Promise<void>;
     static runComponentDetection(path: string): Promise<void>;
-    private static getComponentDetectionParameters;
+    static tokenizeInput(name: string, value: string): string[];
+    static getComponentDetectionParameters(): string[];
+    private static verifyDigest;
     static getManifestsFromResults(): Promise<Manifest[] | undefined>;
     static processComponentsToManifests(componentsFound: any[], dependencyGraphs: DependencyGraphs): Manifest[];
     private static createManifests;
     private static isInstalledNpmManifest;
     private static getDependencyScope;
     static makePackageUrl(packageUrlJson: any): string;
-    private static getLatestReleaseURL;
+    private static getLatestReleaseAsset;
     private static fetchWithProxy;
     /**
      * Normalizes dependency graph paths relative to the repository workspace.

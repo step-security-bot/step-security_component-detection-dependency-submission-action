@@ -193127,6 +193127,7 @@ var node_modules_undici_0 = __nccwpck_require__(46752);
 
 
 
+
 dist_default().config();
 const proxyAgent = new node_modules_undici_0/* EnvHttpProxyAgent */.J2();
 const formatAcquisitionError = (error, seen = new Set()) => {
@@ -193165,7 +193166,7 @@ class ComponentDetection {
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
                 core_debug(`Downloading latest release for ${process.platform} (attempt ${attempt}/${maxAttempts})`);
-                const downloadURL = await this.getLatestReleaseURL();
+                const { url: downloadURL, digest } = await this.getLatestReleaseAsset();
                 const response = await this.fetchWithProxy(new URL(downloadURL));
                 if (!response.ok) {
                     try {
@@ -193177,8 +193178,9 @@ class ComponentDetection {
                     throw new Error(`Component Detection download failed: HTTP ${response.status} ${response.statusText} (${downloadURL})`);
                 }
                 const buffer = Buffer.from(await response.arrayBuffer());
+                this.verifyDigest(buffer, digest);
                 core_debug(`Writing binary to file ${this.componentDetectionPath}`);
-                external_fs_default().writeFileSync(this.componentDetectionPath, buffer, { mode: 0o777, flag: 'w' });
+                external_fs_default().writeFileSync(this.componentDetectionPath, buffer, { mode: 0o755, flag: 'w' });
                 return;
             }
             catch (error) {
@@ -193196,16 +193198,75 @@ class ComponentDetection {
     // Run the component-detection CLI on the path specified
     static async runComponentDetection(path) {
         info("Running component-detection");
-        await exec_exec(`${this.componentDetectionPath} scan --SourceDirectory ${path} --ManifestFile "${this.outputPath}" ${this.getComponentDetectionParameters()}`);
+        // Pass an argument array so no input is re-tokenized into additional flags.
+        await exec_exec(this.componentDetectionPath, [
+            "scan",
+            "--SourceDirectory", path,
+            "--ManifestFile", this.outputPath,
+            ...this.getComponentDetectionParameters(),
+        ]);
+    }
+    // Split an input on whitespace, honouring double quotes, as the previous command-string
+    // handling did. A value that looks like a flag is rejected so an input cannot add or
+    // override scanner options.
+    static tokenizeInput(name, value) {
+        const tokens = [];
+        let current = "";
+        let inQuotes = false;
+        for (let i = 0; i < value.length; i++) {
+            const c = value[i];
+            if (c === '\\' && inQuotes && value[i + 1] === '"') {
+                current += '"';
+                i++;
+            }
+            else if (c === '"') {
+                inQuotes = !inQuotes;
+            }
+            else if (c === " " && !inQuotes) {
+                if (current)
+                    tokens.push(current);
+                current = "";
+            }
+            else {
+                current += c;
+            }
+        }
+        if (current)
+            tokens.push(current);
+        const flagLike = tokens.find((token) => token.startsWith("-"));
+        if (flagLike !== undefined) {
+            throw new Error(`Input '${name}' contains a value that looks like a command-line option: ${flagLike}`);
+        }
+        return tokens;
     }
     static getComponentDetectionParameters() {
-        var parameters = "";
-        parameters += (getInput('directoryExclusionList')) ? ` --DirectoryExclusionList ${getInput('directoryExclusionList')}` : "";
-        parameters += (getInput('detectorArgs')) ? ` --DetectorArgs ${getInput('detectorArgs')}` : "";
-        parameters += (getInput('detectorsFilter')) ? ` --DetectorsFilter ${getInput('detectorsFilter')}` : "";
-        parameters += (getInput('detectorsCategories')) ? ` --DetectorCategories ${getInput('detectorsCategories')}` : "";
-        parameters += (getInput('dockerImagesToScan')) ? ` --DockerImagesToScan ${getInput('dockerImagesToScan')}` : "";
+        const inputs = [
+            ['directoryExclusionList', '--DirectoryExclusionList'],
+            ['detectorArgs', '--DetectorArgs'],
+            ['detectorsFilter', '--DetectorsFilter'],
+            ['detectorsCategories', '--DetectorCategories'],
+            ['dockerImagesToScan', '--DockerImagesToScan'],
+        ];
+        const parameters = [];
+        for (const [input, flag] of inputs) {
+            const value = getInput(input);
+            if (value) {
+                parameters.push(flag, ...this.tokenizeInput(input, value));
+            }
+        }
         return parameters;
+    }
+    // GitHub publishes a sha256 digest for release assets; verify it when present.
+    static verifyDigest(buffer, digest) {
+        if (!digest)
+            return;
+        const [algorithm, expected] = digest.split(":");
+        if (algorithm !== "sha256" || !expected)
+            return;
+        const actual = (0,external_crypto_.createHash)("sha256").update(buffer).digest("hex");
+        if (actual !== expected.toLowerCase()) {
+            throw new Error(`Component Detection digest mismatch: expected sha256:${expected}, got sha256:${actual}`);
+        }
     }
     static async getManifestsFromResults() {
         info("Getting manifests from results");
@@ -193322,7 +193383,7 @@ class ComponentDetection {
             return ""; // Return a blank string for error cases
         }
     }
-    static async getLatestReleaseURL() {
+    static async getLatestReleaseAsset() {
         let githubToken = getInput('token') || process.env.GITHUB_TOKEN || "";
         const githubAPIURL = 'https://api.github.com';
         let ghesMode = github_context.apiUrl != githubAPIURL;
@@ -193346,7 +193407,7 @@ class ComponentDetection {
         if (!asset) {
             throw new Error(`No Component Detection release asset named ${assetName}`);
         }
-        return asset.browser_download_url;
+        return { url: asset.browser_download_url, digest: asset.digest };
     }
     static async fetchWithProxy(url, options) {
         return (0,node_modules_undici_0/* fetch */.hd)(url, {

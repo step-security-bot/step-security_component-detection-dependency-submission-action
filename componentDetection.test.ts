@@ -678,3 +678,30 @@ test('full action scan creates manifests with correct names and file source loca
   expect(manifestsByName['test/go/go.mod'].countDependencies()).toBe(1);
   expect(manifestsByName['test/ruby/Gemfile.lock'].countDependencies()).toBe(2);
 });
+
+describe('input handling', () => {
+  const setInput = (name: string, value: string) => { process.env[`INPUT_${name.toUpperCase()}`] = value; };
+  afterEach(() => {
+    for (const name of ['directoryExclusionList', 'detectorArgs', 'detectorsFilter', 'detectorsCategories', 'dockerImagesToScan']) {
+      delete process.env[`INPUT_${name.toUpperCase()}`];
+    }
+  });
+
+  test('builds an argument array from inputs', () => {
+    setInput('directoryExclusionList', './a;./b');
+    setInput('detectorsFilter', 'Pip, RustCrateDetector');
+    expect(ComponentDetection.getComponentDetectionParameters()).toEqual([
+      '--DirectoryExclusionList', './a;./b',
+      '--DetectorsFilter', 'Pip,', 'RustCrateDetector',
+    ]);
+  });
+
+  test('keeps quoted values together', () => {
+    expect(ComponentDetection.tokenizeInput('x', '"my dir" other')).toEqual(['my dir', 'other']);
+  });
+
+  test('rejects values that look like options', () => {
+    setInput('detectorArgs', 'Pip=EnableIfDefaultOff --ManifestFile /tmp/x');
+    expect(() => ComponentDetection.getComponentDetectionParameters()).toThrow(/looks like a command-line option/);
+  });
+});

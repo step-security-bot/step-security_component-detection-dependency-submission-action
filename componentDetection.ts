@@ -12,6 +12,7 @@ import fs from 'fs'
 import * as exec from '@actions/exec';
 import dotenv from 'dotenv'
 import os from 'os';
+import { createHash } from 'crypto';
 import path from 'path';
 import { 
   EnvHttpProxyAgent, 
@@ -62,7 +63,7 @@ export default class ComponentDetection {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         core.debug(`Downloading latest release for ${process.platform} (attempt ${attempt}/${maxAttempts})`);
-        const downloadURL = await this.getLatestReleaseURL();
+        const { url: downloadURL, digest } = await this.getLatestReleaseAsset();
         const response = await this.fetchWithProxy(new URL(downloadURL));
         if (!response.ok) {
           try {
@@ -73,9 +74,10 @@ export default class ComponentDetection {
           throw new Error(`Component Detection download failed: HTTP ${response.status} ${response.statusText} (${downloadURL})`);
         }
         const buffer = Buffer.from(await response.arrayBuffer());
+        this.verifyDigest(buffer, digest);
 
         core.debug(`Writing binary to file ${this.componentDetectionPath}`);
-        fs.writeFileSync(this.componentDetectionPath, buffer, { mode: 0o777, flag: 'w' });
+        fs.writeFileSync(this.componentDetectionPath, buffer, { mode: 0o755, flag: 'w' });
         return;
       } catch (error) {
         const message = `Component Detection acquisition failed (attempt ${attempt}/${maxAttempts}): ${formatAcquisitionError(error).replace(/\s+/g, " ").trim()}`;
@@ -93,17 +95,71 @@ export default class ComponentDetection {
   // Run the component-detection CLI on the path specified
   public static async runComponentDetection(path: string) {
     core.info("Running component-detection");
-    await exec.exec(`${this.componentDetectionPath} scan --SourceDirectory ${path} --ManifestFile "${this.outputPath}" ${this.getComponentDetectionParameters()}`);
+    // Pass an argument array so no input is re-tokenized into additional flags.
+    await exec.exec(this.componentDetectionPath, [
+      "scan",
+      "--SourceDirectory", path,
+      "--ManifestFile", this.outputPath,
+      ...this.getComponentDetectionParameters(),
+    ]);
   }
 
-  private static getComponentDetectionParameters(): string {
-    var parameters = "";
-    parameters += (core.getInput('directoryExclusionList')) ? ` --DirectoryExclusionList ${core.getInput('directoryExclusionList')}` : "";
-    parameters += (core.getInput('detectorArgs')) ? ` --DetectorArgs ${core.getInput('detectorArgs')}` : "";
-    parameters += (core.getInput('detectorsFilter')) ? ` --DetectorsFilter ${core.getInput('detectorsFilter')}` : "";
-    parameters += (core.getInput('detectorsCategories')) ? ` --DetectorCategories ${core.getInput('detectorsCategories')}` : "";
-    parameters += (core.getInput('dockerImagesToScan')) ? ` --DockerImagesToScan ${core.getInput('dockerImagesToScan')}` : "";
+  // Split an input on whitespace, honouring double quotes, as the previous command-string
+  // handling did. A value that looks like a flag is rejected so an input cannot add or
+  // override scanner options.
+  public static tokenizeInput(name: string, value: string): string[] {
+    const tokens: string[] = [];
+    let current = "";
+    let inQuotes = false;
+    for (let i = 0; i < value.length; i++) {
+      const c = value[i];
+      if (c === '\\' && inQuotes && value[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else if (c === '"') {
+        inQuotes = !inQuotes;
+      } else if (c === " " && !inQuotes) {
+        if (current) tokens.push(current);
+        current = "";
+      } else {
+        current += c;
+      }
+    }
+    if (current) tokens.push(current);
+    const flagLike = tokens.find((token) => token.startsWith("-"));
+    if (flagLike !== undefined) {
+      throw new Error(`Input '${name}' contains a value that looks like a command-line option: ${flagLike}`);
+    }
+    return tokens;
+  }
+
+  public static getComponentDetectionParameters(): string[] {
+    const inputs: [string, string][] = [
+      ['directoryExclusionList', '--DirectoryExclusionList'],
+      ['detectorArgs', '--DetectorArgs'],
+      ['detectorsFilter', '--DetectorsFilter'],
+      ['detectorsCategories', '--DetectorCategories'],
+      ['dockerImagesToScan', '--DockerImagesToScan'],
+    ];
+    const parameters: string[] = [];
+    for (const [input, flag] of inputs) {
+      const value = core.getInput(input);
+      if (value) {
+        parameters.push(flag, ...this.tokenizeInput(input, value));
+      }
+    }
     return parameters;
+  }
+
+  // GitHub publishes a sha256 digest for release assets; verify it when present.
+  private static verifyDigest(buffer: Buffer, digest: string | null | undefined) {
+    if (!digest) return;
+    const [algorithm, expected] = digest.split(":");
+    if (algorithm !== "sha256" || !expected) return;
+    const actual = createHash("sha256").update(buffer).digest("hex");
+    if (actual !== expected.toLowerCase()) {
+      throw new Error(`Component Detection digest mismatch: expected sha256:${expected}, got sha256:${actual}`);
+    }
   }
 
   public static async getManifestsFromResults(): Promise<Manifest[] | undefined> {
@@ -262,7 +318,7 @@ export default class ComponentDetection {
     }
   }
 
-  private static async getLatestReleaseURL(): Promise<string> {
+  private static async getLatestReleaseAsset(): Promise<{ url: string; digest?: string | null }> {
     let githubToken = core.getInput('token') || process.env.GITHUB_TOKEN || "";
 
     const githubAPIURL = 'https://api.github.com'
@@ -290,7 +346,7 @@ export default class ComponentDetection {
     if (!asset) {
       throw new Error(`No Component Detection release asset named ${assetName}`);
     }
-    return asset.browser_download_url;
+    return { url: asset.browser_download_url, digest: (asset as { digest?: string | null }).digest };
   }
 
   private static async fetchWithProxy(url: string | URL, options?: UndiciRequestInit) : Promise<UndiciResponse> {

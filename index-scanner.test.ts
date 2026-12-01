@@ -167,6 +167,42 @@ describe("detector acquisition", () => {
     expect(errorLog).not.toHaveBeenCalled();
   });
 
+  test("rejects a binary whose sha256 digest does not match the release", async () => {
+    getRelease.mockResolvedValue({
+      data: { assets: [{
+        name: process.platform === "win32" ? "component-detection-win-x64.exe" : "component-detection-linux-x64",
+        browser_download_url: assetURL,
+        digest: "sha256:" + "0".repeat(64),
+      }] },
+    });
+    download.mockImplementation(async () => new Response("detector binary"));
+    const { default: detection } = await import("./componentDetection");
+
+    const acquisition = detection.downloadLatestRelease();
+    const outcome = expect(acquisition).rejects.toThrow(/digest mismatch/);
+    await jest.advanceTimersByTimeAsync(3000);
+    await outcome;
+
+    expect(existsSync(detection.componentDetectionPath)).toBe(false);
+  });
+
+  test("accepts a binary whose sha256 digest matches the release", async () => {
+    const { createHash } = await import("node:crypto");
+    getRelease.mockResolvedValue({
+      data: { assets: [{
+        name: process.platform === "win32" ? "component-detection-win-x64.exe" : "component-detection-linux-x64",
+        browser_download_url: assetURL,
+        digest: "sha256:" + createHash("sha256").update("detector binary").digest("hex"),
+      }] },
+    });
+    download.mockResolvedValueOnce(new Response("detector binary"));
+    const { default: detection } = await import("./componentDetection");
+
+    await detection.downloadLatestRelease();
+
+    expect(readFileSync(detection.componentDetectionPath, "utf8")).toBe("detector binary");
+  });
+
   test("preserves HTTP details when cancelling an errored response body fails", async () => {
     const failedBodyResponse = new Response(new ReadableStream({
       start(controller) {
